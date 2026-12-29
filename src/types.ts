@@ -9,7 +9,11 @@ export interface Row {
   note: string;
   /** Node numbers inside the GLB file, one per piece. */
   nodes: number[];
+  /** The nodes together are one piece, joined by staff. */
+  glue?: boolean;
 }
+
+export const quantity = (r: Row) => (r.glue ? 1 : r.nodes.length);
 
 export interface Assembly {
   id: string;

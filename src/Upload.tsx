@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, newId } from './api.ts';
+import { plural } from './Browse.tsx';
 import { suggestMode } from './explode.ts';
 import { loadModel, prepare } from './model.ts';
 import { Modal } from './Modal.tsx';
 import { buildRows } from './parts.ts';
+import type { Rebuilt } from './rebuild.ts';
 import type { Aggregate, Axis, Row, Tractor } from './types.ts';
 import { Viewer } from './viewer.ts';
 
-interface Ready { glb: ArrayBuffer; rows: Row[]; pieces: number; title: string; before: number }
+interface Ready { glb: ArrayBuffer; rows: Row[]; pieces: number; title: string; before: number; rebuilt: Rebuilt | null }
 
 const mb = (n: number) => n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
 const isStep = (name: string) => /\.(step|stp)$/i.test(name);
@@ -39,15 +41,15 @@ export function Upload({ tractor, aggregate, onSaved, onClose }: {
     (async () => {
       const step = isStep(file.name);
       try {
-        const glb = await prepare(await file.arrayBuffer(), step, ctl.signal);
+        const { glb, rebuilt } = await prepare(await file.arrayBuffer(), step, ctl.signal);
         const model = await loadModel(glb).catch((e) => {
           throw step ? new Error('This STEP file has no solid parts in it. If it only links to separate part files, export the assembly again as one single STEP file.') : e;
         });
         if (ctl.signal.aborted) return;
         setUp((u) => u ?? (step ? 'z' : 'y'));
         setReady({
-          glb, rows: buildRows(model.pieces), pieces: model.pieces.length, before: file.size,
-          title: file.name.replace(/(\.(glb|step|stp|sldasm|asm|prt))+$/i, '').replace(/_+/g, ' ').trim(),
+          glb, rows: buildRows(model.pieces), pieces: model.pieces.length, before: file.size, rebuilt,
+          title: file.name.replace(/^(\w+[-_])?ImageToStl\.com[-_ ]*/i, '').replace(/(\.(glb|step|stp|sldasm|asm|prt))+$/i, '').replace(/_+/g, ' ').trim(),
         });
       } catch (e) {
         if (!ctl.signal.aborted) setError(`${file.name} could not be opened. ${(e as Error).message}`);
@@ -142,6 +144,13 @@ function Details({ ready, up, setUp, more, place, onSkip, onSaved }: {
       <div>
         <p><strong>{ready.rows.length}</strong> different parts, <strong>{ready.pieces}</strong> pieces in total.</p>
         <p className="muted">Size on the web: {mb(ready.glb.byteLength)} (your file: {mb(ready.before)})</p>
+        {ready.rebuilt && (
+          <p className="warn">
+            The converter broke this file into {ready.rebuilt.surfaces.toLocaleString('en')} loose surfaces without part names. They were joined back into parts
+            {ready.rebuilt.doubles > 0 && `, and ${plural(ready.rebuilt.doubles, 'part')} drawn twice in the same place left out`}.
+            Check the result, and fill in names under Edit parts. Uploading the original STEP file keeps its names.
+          </p>
+        )}
         {ready.pieces === 1 && (
           <p className="warn">This file is one single part, so it cannot be exploded. Convert the assembly again with its parts kept separate.</p>
         )}

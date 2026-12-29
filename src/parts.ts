@@ -30,7 +30,7 @@ export function cleanName(raw: string): string {
 /** "Bolt-3" and "Bolt-4" may be copies too; only trusted when the shapes match. */
 const looseName = (raw: string) => cleanName(raw).replace(/[-\s]\d{1,3}$/, '').toLowerCase();
 
-const GENERIC = /^(|solid|mesh|body|part|object|node|shape|component|compound|shell|geom(etry)?|unnamed|none)[-\s_]*\d*$/i;
+const GENERIC = /^(|solid|mesh|body|part|object|node|shape|component|compound|shell|geom(etry)?|unnamed|none|(trm\s)?srf|srev|surface|face|linked face|bounded plane|extrude)[-\s_]*(\(?\d+\)?)?$/i;
 
 /** "87340123 - Bearing" → number and name. Needs 4+ digits so "M10 bolt" is left alone. */
 export function splitPartNo(name: string): { partNo: string; name: string } {
@@ -70,24 +70,31 @@ export function buildRows(pieces: Piece[]): Row[] {
 /** Area, volume and triangle count do not change when a part is turned, so copies can be matched. */
 export function measure(meshes: { geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }[]) {
   let area = 0, volume = 0, triangles = 0;
+  // Measured around the middle of the surface, so parts that are not quite closed can be matched too.
+  const mid = new THREE.Vector3(), sum = new THREE.Vector3();
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-  const ab = new THREE.Vector3(), ac = new THREE.Vector3(), o = new THREE.Vector3();
-  for (const { geometry, matrix } of meshes) {
+  const ab = new THREE.Vector3(), ac = new THREE.Vector3();
+  for (const pass of [0, 1]) for (const { geometry, matrix } of meshes) {
     const pos = geometry.getAttribute('position');
     const index = geometry.index;
     const count = index ? index.count : pos.count;
-    if (count) o.fromBufferAttribute(pos, index ? index.getX(0) : 0).applyMatrix4(matrix);
     for (let i = 0; i + 2 < count; i += 3) {
-      a.fromBufferAttribute(pos, index ? index.getX(i) : i).applyMatrix4(matrix).sub(o);
-      b.fromBufferAttribute(pos, index ? index.getX(i + 1) : i + 1).applyMatrix4(matrix).sub(o);
-      c.fromBufferAttribute(pos, index ? index.getX(i + 2) : i + 2).applyMatrix4(matrix).sub(o);
+      a.fromBufferAttribute(pos, index ? index.getX(i) : i).applyMatrix4(matrix);
+      b.fromBufferAttribute(pos, index ? index.getX(i + 1) : i + 1).applyMatrix4(matrix);
+      c.fromBufferAttribute(pos, index ? index.getX(i + 2) : i + 2).applyMatrix4(matrix);
       ab.subVectors(b, a);
       ac.subVectors(c, a);
       const cross = ab.cross(ac);
-      area += cross.length() / 2;
-      volume += a.dot(cross) / 6;
+      if (pass) {
+        volume += a.sub(mid).dot(cross) / 6;
+        continue;
+      }
+      const size = cross.length() / 2;
+      area += size;
+      sum.addScaledVector(a.add(b).add(c), size / 3);
       triangles++;
     }
+    if (!pass && area) mid.copy(sum).divideScalar(area);
   }
   return { area, volume: Math.abs(volume), triangles };
 }

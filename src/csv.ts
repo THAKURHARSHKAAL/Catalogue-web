@@ -1,11 +1,11 @@
 // Parts list to and from a spreadsheet file, so long lists can be filled in with Excel.
-import type { Row } from './types.ts';
+import { quantity, type Row } from './types.ts';
 
 const HEAD = ['No', 'Part number', 'Name', 'Quantity', 'Note'];
 
 export function toCsv(rows: Row[]): string {
   const cell = (v: string | number) => (/[",\n\r;]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
-  const lines = rows.map((r, i) => [i + 1, r.partNo, r.name, r.nodes.length, r.note]);
+  const lines = rows.map((r, i) => [i + 1, r.partNo, r.name, quantity(r), r.note]);
   return '\ufeff' + [HEAD, ...lines].map((l) => l.map(cell).join(',')).join('\r\n') + '\r\n'; // the mark makes Excel read UTF-8
 }
 

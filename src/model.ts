@@ -4,6 +4,7 @@ import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { buildGroups, measure, nodeNames, type Group, type Piece } from './parts.ts';
+import type { Rebuilt } from './rebuild.ts';
 import type { Axis } from './types.ts';
 
 export interface ModelPiece extends Piece {
@@ -14,14 +15,14 @@ export interface Model {
   groups: Group[];
 }
 
-export function prepare(data: ArrayBuffer, step: boolean, signal: AbortSignal): Promise<ArrayBuffer> {
+export function prepare(data: ArrayBuffer, step: boolean, signal: AbortSignal): Promise<{ glb: ArrayBuffer; rebuilt: Rebuilt | null }> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./prepare.worker.ts', import.meta.url), { type: 'module' });
     const stop = () => worker.terminate();
     signal.addEventListener('abort', () => (stop(), reject(new DOMException('Cancelled', 'AbortError'))));
     worker.onmessage = (e) => {
       stop();
-      e.data.glb ? resolve(e.data.glb) : reject(new Error(e.data.error));
+      e.data.glb ? resolve(e.data) : reject(new Error(e.data.error));
     };
     worker.onerror = () => {
       stop();

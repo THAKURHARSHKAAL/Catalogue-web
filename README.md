@@ -47,6 +47,8 @@ Customers can look at everything without signing in. Put the site behind HTTPS (
 
 - One `.glb` for each assembly (STEP files also work). Parts must stay separate; a merged solid cannot be exploded.
 - Name parts `PARTNUMBER Name` in CAD, for example `87340123 Bearing`, and the part number is filled in for you. Numbers need at least four digits in a row.
+- Some online converters break parts into thousands of loose surfaces and drop all names. Those files are detected and joined back into parts (`src/stitch.ts`, `src/rebuild.ts`), but names must then be typed in. Uploading the original STEP file avoids this.
+- In **Edit parts**, tick lines to join them into one part or remove them. Hold Shift to tick a range.
 - Identical parts are counted as one line with a quantity.
 - Files are converted and compressed in the browser of the person uploading, and only that lighter GLB is stored. Keep your originals. The limit after compression is 500 MB.
 - `public/sample/front-hub.glb` is a sample to practise with.

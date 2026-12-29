@@ -6,6 +6,7 @@ import { dedup, meshopt, prune, weld } from '@gltf-transform/functions';
 import { MeshoptEncoder } from 'meshoptimizer';
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import { rebuild, type Rebuilt } from './rebuild.ts';
 import wasmUrl from 'occt-import-js/dist/occt-import-js.wasm?url';
 
 type RGB = [number, number, number];
@@ -96,31 +97,34 @@ async function stepToGlb(data: ArrayBuffer): Promise<ArrayBuffer> {
 
 const COMPRESSED = ['KHR_draco_mesh_compression', 'EXT_meshopt_compression', 'KHR_meshopt_compression'];
 
-async function shrink(glb: ArrayBuffer): Promise<ArrayBuffer> {
+interface Prepared { glb: ArrayBuffer; rebuilt: Rebuilt | null }
+
+async function shrink(glb: ArrayBuffer): Promise<Prepared> {
   const head = new DataView(glb);
   if (glb.byteLength < 20 || head.getUint32(0, true) !== 0x46546c67) throw new Error('This is not a GLB file.');
   const json = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, head.getUint32(12, true))));
-  if (json.extensionsUsed?.some((e: string) => COMPRESSED.includes(e))) return glb;
+  if (json.extensionsUsed?.some((e: string) => COMPRESSED.includes(e))) return { glb, rebuilt: null };
   try {
     await MeshoptEncoder.ready;
     const io = new WebIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder });
     const doc = await io.readBinary(new Uint8Array(glb));
+    const rebuilt = rebuild(doc);
     // Shared meshes are merged below, so keep each part's own name on its node first.
     for (const n of doc.getRoot().listNodes()) if (!n.getName() && n.getMesh()) n.setName(n.getMesh()!.getName());
     await doc.transform(dedup(), prune(), weld(), meshopt({ encoder: MeshoptEncoder, level: 'medium' }));
     const small = await io.writeBinary(doc);
-    return small.byteLength < glb.byteLength ? (small.slice().buffer as ArrayBuffer) : glb;
+    return rebuilt || small.byteLength < glb.byteLength ? { glb: small.slice().buffer as ArrayBuffer, rebuilt } : { glb, rebuilt };
   } catch (e) {
     console.warn('Keeping the original file, it could not be compressed:', e);
-    return glb;
+    return { glb, rebuilt: null };
   }
 }
 
 self.onmessage = async (e: MessageEvent<{ data: ArrayBuffer; step: boolean }>) => {
   try {
     const { data, step } = e.data;
-    const glb = await shrink(step ? await stepToGlb(data) : data);
-    self.postMessage({ glb }, { transfer: [glb] });
+    const done = await shrink(step ? await stepToGlb(data) : data);
+    self.postMessage(done, { transfer: [done.glb] });
   } catch (err) {
     self.postMessage({ error: err instanceof Error ? err.message : String(err) });
   }

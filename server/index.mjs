@@ -105,7 +105,7 @@ app.get('/api/catalogue', (_req, res) => {
     .map(({ id, title, modelId, aggregateId, rows }) => ({
       id, title, modelId, aggregateId,
       parts: rows.length,
-      pieces: rows.reduce((n, r) => n + r.nodes.length, 0),
+      pieces: rows.reduce((n, r) => n + (r.glue ? 1 : r.nodes.length), 0),
     }));
   res.json({ models, assemblies: list });
 });
@@ -219,6 +219,7 @@ function cleanMeta(id, b) {
     partNo: text(r?.partNo, 80),
     note: text(r?.note, 500),
     nodes: Array.isArray(r?.nodes) ? r.nodes.filter(Number.isInteger) : [],
+    ...(r?.glue === true && { glue: true }),
   }));
   if (!rows.length || rows.some((r) => !r.nodes.length)) throw fail(400, 'The parts list is empty or damaged.');
   return {

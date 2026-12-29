@@ -80,3 +80,23 @@ test('parts list survives a trip through a spreadsheet', () => {
   assert.deepEqual([r.changed, r.rows[1].partNo, r.rows[1].name, r.rows[1].note], [1, '0045', 'Hub', 'Two\nlines']);
   assert.throws(() => applyCsv(rows, 'No,Name\n7,X'), /not in this parts list/);
 });
+
+test('loose surfaces are joined back into parts', async () => {
+  const { Document } = await import('@gltf-transform/core');
+  const { rebuild } = await import('../src/rebuild.ts');
+  const doc = new Document();
+  const buffer = doc.createBuffer();
+  const scene = doc.createScene();
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const pos = box.getAttribute('position').array, idx = box.index!.array;
+  // Nine boxes, each broken into its six faces; the last one is drawn on top of the eighth.
+  for (let b = 0; b < 9; b++) for (let f = 0; f < 6; f++) {
+    const prim = doc.createPrimitive()
+      .setAttribute('POSITION', doc.createAccessor().setType('VEC3').setArray(new Float32Array(pos.slice(f * 12, f * 12 + 12))).setBuffer(buffer))
+      .setIndices(doc.createAccessor().setType('SCALAR').setArray(Uint16Array.from(idx.slice(f * 6, f * 6 + 6), (i) => i - f * 4)).setBuffer(buffer));
+    scene.addChild(doc.createNode(`TRM_SRF${b * 6 + f}`).setMesh(doc.createMesh().addPrimitive(prim)).setTranslation([Math.min(b, 7) * 3, 0, 0]));
+  }
+  assert.deepEqual(rebuild(doc), { surfaces: 54, parts: 8, doubles: 0 });
+  const triangles = doc.getRoot().listNodes().map((n) => n.getMesh()!.listPrimitives().reduce((s, p) => s + p.getIndices()!.getCount() / 3, 0));
+  assert.deepEqual(triangles, Array(8).fill(12));
+});

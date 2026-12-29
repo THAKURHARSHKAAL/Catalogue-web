@@ -4,7 +4,7 @@ import { Crumbs, plural } from './Browse.tsx';
 import { applyCsv, toCsv } from './csv.ts';
 import { loadModel } from './model.ts';
 import type { Group } from './parts.ts';
-import type { Assembly, CatalogueData, ExplodeMode, Row } from './types.ts';
+import { quantity, type Assembly, type CatalogueData, type ExplodeMode, type Row } from './types.ts';
 import { Viewer, type Look } from './viewer.ts';
 
 const LOOKS: [Look, string][] = [['place', 'In place'], ['through', 'See through'], ['alone', 'On its own']];
@@ -15,6 +15,7 @@ const MODES: [ExplodeMode, string][] = [
 export function AssemblyPage({ id, firstRow, data: catalogue, canEdit, onChanged }: {
   id: string; firstRow: number | null; data: CatalogueData | null; canEdit: boolean; onChanged(): Promise<void>;
 }) {
+  const [version, setVersion] = useState(0); // goes up when the pieces themselves change
   const [data, setData] = useState<Assembly | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
   const [status, setStatus] = useState('Loading the 3D model…');
@@ -72,7 +73,7 @@ export function AssemblyPage({ id, firstRow, data: catalogue, canEdit, onChanged
       }
     })();
     return () => { live = false; ctl.abort(); v.dispose(); };
-  }, [id]);
+  }, [id, version]);
 
   const scope = useMemo(() => groups.find((g) => String(g.key) === scopeKey)?.nodes ?? null, [groups, scopeKey]);
   useEffect(() => {
@@ -87,7 +88,7 @@ export function AssemblyPage({ id, firstRow, data: catalogue, canEdit, onChanged
   if (tractor) trail.push([tractor.name, `#/m/${tractor.id}`]);
   if (tractor && aggregate) trail.push([aggregate.name, `#/m/${tractor.id}/${aggregate.id}`]);
   const numbered = useMemo(() => (shown?.rows ?? []).map((r, i) => ({
-    r, n: i + 1, qty: scope ? r.nodes.filter((x) => scope.has(x)).length : r.nodes.length,
+    r, n: i + 1, qty: scope && !r.glue ? r.nodes.filter((x) => scope.has(x)).length : quantity(r),
   })), [shown, scope]);
   const q = filter.trim().toLowerCase();
   const visible = numbered.filter(({ r, qty }) => qty && `${r.partNo} ${r.name} ${r.note}`.toLowerCase().includes(q));
@@ -184,7 +185,11 @@ export function AssemblyPage({ id, firstRow, data: catalogue, canEdit, onChanged
       <aside className="parts">
         {draft ? (
           <Editor draft={draft} setDraft={setDraft as (a: Assembly) => void} mode={mode} catalogue={catalogue}
-            onCancel={() => setDraft(null)} onSaved={(a) => { setData(a); setDraft(null); onChanged(); }}
+            onCancel={() => setDraft(null)} onPick={setSelected} picked={selected}
+            onSaved={(a) => {
+              const shape = (x: Assembly | null) => JSON.stringify(x?.rows.map((r) => [r.id, r.nodes, r.glue]));
+              if (shape(a) !== shape(data)) { setVersion((v) => v + 1); setStatus('Updating the 3D view…'); setAnim({ t: 0, playing: false, row: null }); }
+              setData(a); setDraft(null); setSelected(null); setHidden(new Set()); onChanged(); }}
             onDeleted={async () => { await onChanged(); location.hash = tractor ? `#/admin/${tractor.id}` : '#/admin'; }} />
         ) : (
           <>
@@ -231,9 +236,10 @@ function Check({ label, on, set }: { label: string; on: boolean; set(v: boolean)
   return <label className="check"><input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />{label}</label>;
 }
 
-function Editor({ draft, setDraft, mode, catalogue, onCancel, onSaved, onDeleted }: {
+function Editor({ draft, setDraft, mode, catalogue, onCancel, onSaved, onDeleted, onPick, picked }: {
   draft: Assembly; setDraft(a: Assembly): void; mode: ExplodeMode; catalogue: CatalogueData | null;
   onCancel(): void; onSaved(a: Assembly): void; onDeleted(): Promise<void>;
+  onPick(row: number | null): void; picked: number | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -243,6 +249,34 @@ function Editor({ draft, setDraft, mode, catalogue, onCancel, onSaved, onDeleted
     try { await job(); } catch (e) { setError((e as Error).message); setBusy(false); }
   };
   const [note, setNote] = useState('');
+  const [ticked, setTicked] = useState<Set<number>>(new Set());
+  const last = useRef<number | null>(null);
+  const tick = (i: number, on: boolean, range: boolean) => {
+    const from = range && last.current !== null ? last.current : i;
+    last.current = i;
+    const next = new Set(ticked);
+    for (let k = Math.min(from, i); k <= Math.max(from, i); k++) on ? next.add(draft.rows[k].id) : next.delete(draft.rows[k].id);
+    setTicked(next);
+  };
+  const chosen = draft.rows.filter((r) => ticked.has(r.id));
+  const join = () => {
+    const [first] = chosen;
+    const one = { ...first, nodes: chosen.flatMap((r) => r.nodes), glue: true };
+    setDraft({ ...draft, rows: draft.rows.filter((r) => r === first || !ticked.has(r.id)).map((r) => (r === first ? one : r)) });
+    setTicked(new Set());
+    setNote(`Joined into “${first.name}”. The 3D view updates when you save.`);
+  };
+  const remove = () => {
+    setDraft({ ...draft, rows: draft.rows.filter((r) => !ticked.has(r.id)) });
+    setTicked(new Set());
+    setNote(`${plural(chosen.length, 'line')} removed. The 3D view updates when you save.`);
+  };
+  // A part clicked in the 3D view is brought into sight here.
+  useEffect(() => {
+    const li = document.getElementById(`edit-${picked}`);
+    // Not when the click was in the list itself: moving it mid-click would make the click miss.
+    if (li && !li.contains(document.activeElement)) li.scrollIntoView({ block: 'nearest' });
+  }, [picked]);
   const download = () => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([toCsv(draft.rows)], { type: 'text/csv' }));
@@ -293,8 +327,12 @@ function Editor({ draft, setDraft, mode, catalogue, onCancel, onSaved, onDeleted
       </div>
       <ol className="rows">
         {draft.rows.map((r, i) => (
-          <li key={r.id} className="edit-row">
-            <b className="num">{i + 1}</b>
+          <li key={r.id} id={`edit-${r.id}`} className={`edit-row ${r.id === picked ? 'sel' : ''}`} onFocus={() => r.id !== picked && onPick(r.id)}>
+            <div className="lead">
+              <b className="num">{i + 1}</b>
+              <input type="checkbox" aria-label={`Choose part ${i + 1}`} checked={ticked.has(r.id)}
+                onChange={(e) => tick(i, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)} />
+            </div>
             <div>
               <input aria-label={`Part ${i + 1} name`} placeholder="Name" required maxLength={200} value={r.name} onChange={(e) => row(i, { name: e.target.value })} />
               <input aria-label={`Part ${i + 1} number`} placeholder="Part number" maxLength={80} value={r.partNo} onChange={(e) => row(i, { partNo: e.target.value })} />
@@ -305,6 +343,14 @@ function Editor({ draft, setDraft, mode, catalogue, onCancel, onSaved, onDeleted
       </ol>
       <footer>
         {error && <p className="error" role="alert">{error}</p>}
+        {ticked.size > 0 && (
+          <div className="ticked">
+            <strong>{ticked.size} chosen</strong>
+            <button type="button" disabled={ticked.size < 2} onClick={join}>Join into one part</button>
+            <button type="button" disabled={ticked.size === draft.rows.length} onClick={remove}>Remove</button>
+            <button type="button" className="quiet" onClick={() => setTicked(new Set())}>Clear</button>
+          </div>
+        )}
         <p className="muted">The explode direction you have chosen is saved too.</p>
         <div className="actions">
           <button type="button" className="danger" disabled={busy} onClick={() =>

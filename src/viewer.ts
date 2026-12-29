@@ -34,6 +34,8 @@ interface Item {
   meshes: { mesh: THREE.Mesh; base: THREE.Material | THREE.Material[]; edges?: THREE.LineSegments }[];
   offset: THREE.Vector3;
   step: number;
+  /** Sits far away from everything else, usually a slip in the CAD file. */
+  stray: boolean;
 }
 
 interface Balloon { row: number; g: SVGGElement; line: SVGLineElement; dot: SVGCircleElement; x: number; y: number; placed: boolean }
@@ -155,12 +157,15 @@ export class Viewer {
     this.triangles = model.pieces.reduce((n, p) => n + p.triangles, 0);
     const outlines = this.triangles < EDGE_LIMIT;
     const turn = upMatrix(up);
+    const glue = new Set(rows.filter((r) => r.glue).map((r) => r.id));
+    const joined = new Map<number, Item>();
     for (const p of model.pieces) {
       const row = rowOf.get(p.node);
       if (row === undefined) continue;
-      const holder = new THREE.Group();
-      const home = new THREE.Box3();
-      const meshes: Item['meshes'] = [];
+      const known = joined.get(row);
+      const holder = known?.holder ?? new THREE.Group();
+      const home = known?.home ?? new THREE.Box3();
+      const meshes: Item['meshes'] = known?.meshes ?? [];
       for (const { mesh: src, matrix } of p.meshes) {
         const mesh = new THREE.Mesh(src.geometry, src.material);
         mesh.matrixAutoUpdate = false;
@@ -185,11 +190,16 @@ export class Viewer {
         }
         meshes.push({ mesh, base: src.material, edges });
       }
+      if (known) continue;
       this.scene.add(holder);
-      this.items.push({ node: p.node, row, home, holder, meshes, offset: new THREE.Vector3(), step: 0 });
+      const item: Item = { node: p.node, row, home, holder, meshes, offset: new THREE.Vector3(), step: 0, stray: false };
+      this.items.push(item);
+      if (glue.has(row)) joined.set(row, item);
     }
     this.lit.polygonOffset = true;
     this.lit.polygonOffsetFactor = this.lit.polygonOffsetUnits = 1;
+    this.edgeMat.opacity = this.triangles > 200_000 ? 0.3 : 0.55;
+    this.markStrays();
     this.makeBalloons(rows);
     this.plan();
     this.apply();
@@ -211,7 +221,7 @@ export class Viewer {
 
   /** Boxes in assembled position, for choosing a default explode direction. */
   boxes(): Boxed[] {
-    return this.items.map((i) => ({ row: i.row, box: i.home }));
+    return this.items.filter((i) => !i.stray).map((i) => ({ row: i.row, box: i.home }));
   }
 
   setExplode(t: number) {
@@ -247,7 +257,7 @@ export class Viewer {
 
   /** Decide where each piece goes. Only depends on the scope and the direction. */
   private plan() {
-    const active = this.items.filter((i) => this.inScope(i));
+    const active = this.items.filter((i) => this.inScope(i) && !i.stray);
     if (!active.length) return;
     const { mode } = this.state;
     const size = active.reduce((b, i) => b.union(i.home), new THREE.Box3()).getSize(new THREE.Vector3()).length();
@@ -308,10 +318,29 @@ export class Viewer {
     this.clip();
   }
 
+  /** A few parts far from the rest must not make everything else tiny, so they do not count for zoom. */
+  private markStrays() {
+    if (this.items.length < 20) return;
+    const c = this.items.map((i) => i.home.getCenter(new THREE.Vector3()));
+    const middle = (k: 'x' | 'y' | 'z') => c.map((p) => p[k]).sort((a, b) => a - b)[c.length >> 1];
+    const mid = new THREE.Vector3(middle('x'), middle('y'), middle('z'));
+    const dist = c.map((p) => p.distanceTo(mid));
+    const usual = [...dist].sort((a, b) => a - b)[Math.floor((c.length - 1) * 0.95)];
+    const half = (i: Item) => i.home.getSize(new THREE.Vector3()).length() / 2;
+    this.items.forEach((i, n) => (i.stray = dist[n] - half(i) > usual * 1.35));
+  }
+
+  /** The visible pieces that decide the zoom. */
+  private framed() {
+    const seen = this.items.filter((i) => i.holder.visible);
+    const main = seen.filter((i) => !i.stray);
+    return main.length ? main : seen;
+  }
+
   private bounds() {
     const b = new THREE.Box3();
     const tmp = new THREE.Box3();
-    for (const i of this.items) if (i.holder.visible) b.union(tmp.copy(i.home).translate(i.holder.position));
+    for (const i of this.framed()) b.union(tmp.copy(i.home).translate(i.holder.position));
     return b;
   }
 
@@ -325,8 +354,7 @@ export class Viewer {
     const tanH = tanV * this.camera.aspect;
     let d = 1e-6;
     const p = new THREE.Vector3();
-    for (const { holder, home } of this.items) {
-      if (!holder.visible) continue;
+    for (const { holder, home } of this.framed()) {
       for (let n = 0; n < 8; n++) {
         p.set(n & 1 ? home.max.x : home.min.x, n & 2 ? home.max.y : home.min.y, n & 4 ? home.max.z : home.min.z)
           .add(holder.position).sub(c).applyQuaternion(q);
@@ -341,7 +369,7 @@ export class Viewer {
     const r = b.isEmpty() ? 1 : b.getSize(new THREE.Vector3()).length();
     const d = this.camera.position.distanceTo(b.isEmpty() ? this.controls.target : b.getCenter(new THREE.Vector3()));
     this.camera.near = Math.max(r / 500, d - r);
-    this.camera.far = d + r * 2;
+    this.camera.far = d + r * 8; // room for stray parts far behind
     this.controls.minDistance = r / 50;
     this.controls.maxDistance = r * 12;
     this.camera.updateProjectionMatrix();
