@@ -99,13 +99,18 @@ interface GltfJson {
   meshes?: { name?: string }[];
 }
 
-export function nodeName(json: GltfJson, i: number): string {
-  const n = json.nodes?.[i];
-  return n?.name || (n?.mesh !== undefined && json.meshes?.[n.mesh]?.name) || '';
+/** A name for every node. Unnamed nodes with a shape take their mesh's name, or their parent's. */
+export function nodeNames(json: GltfJson): string[] {
+  const nodes = json.nodes ?? [];
+  const parent: number[] = [];
+  nodes.forEach((n, i) => n.children?.forEach((c) => (parent[c] = i)));
+  return nodes.map((n, i) =>
+    n.name || (n.mesh !== undefined && (json.meshes?.[n.mesh]?.name || nodes[parent[i]]?.name)) || '');
 }
 
 /** Branches of the file's tree that hold several pieces but not the whole model. */
 export function buildGroups(json: GltfJson, pieceNodes: Set<number>): Group[] {
+  const names = nodeNames(json);
   const out: Group[] = [];
   const visit = (i: number, depth: number, parentSize: number): Set<number> => {
     const nodes = new Set<number>();
@@ -116,7 +121,7 @@ export function buildGroups(json: GltfJson, pieceNodes: Set<number>): Group[] {
     const own = all > 1 && all < parentSize;
     for (const c of n.children ?? [])
       for (const x of visit(c, own ? depth + 1 : depth, own ? all : parentSize)) nodes.add(x);
-    if (own) out.splice(at, 0, { key: i, name: cleanName(nodeName(json, i)) || `Group ${i}`, depth, nodes });
+    if (own) out.splice(at, 0, { key: i, name: cleanName(names[i]) || `Group ${i}`, depth, nodes });
     return nodes;
   };
   const cache = new Map<number, number>();

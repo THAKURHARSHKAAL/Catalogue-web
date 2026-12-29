@@ -8,7 +8,7 @@ import type { Axis, ExplodeMode, Row } from './types.ts';
 
 const ACCENT = '#c8381c';
 const EDGE = '#26323d';
-const EDGE_LIMIT = 1_500_000; // outlines are skipped on very heavy models
+const EDGE_LIMIT = 800_000; // outlines are skipped on very heavy models
 const FOOTPRINT_LIMIT = 600; // above this many pieces, comparing every pair takes too long
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -70,6 +70,12 @@ export class Viewer {
   private dirty = true;
   private raf = 0;
   private last = 0;
+  /** Average time per picture while moving; when it is too long, detail is dropped until things stop. */
+  private pace = 16;
+  private drew = false;
+  private rough = false;
+  private still = 0;
+  private aim: PointerEvent | null = null;
   private resizer: ResizeObserver;
   private lit = new THREE.MeshStandardMaterial({ color: ACCENT, roughness: 0.5, metalness: 0.05, side: THREE.DoubleSide });
   private ghost = new THREE.MeshBasicMaterial({ color: '#7d8b98', transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide });
@@ -146,7 +152,8 @@ export class Viewer {
   setModel(model: Model, rows: Row[], up: Axis) {
     this.clear();
     const rowOf = new Map(rows.flatMap((r) => r.nodes.map((n) => [n, r.id] as const)));
-    const outlines = model.pieces.reduce((n, p) => n + p.triangles, 0) < EDGE_LIMIT;
+    this.triangles = model.pieces.reduce((n, p) => n + p.triangles, 0);
+    const outlines = this.triangles < EDGE_LIMIT;
     const turn = upMatrix(up);
     for (const p of model.pieces) {
       const row = rowOf.get(p.node);
@@ -402,11 +409,30 @@ export class Viewer {
     });
     el.addEventListener('pointermove', (e) => {
       if (e.pointerType !== 'mouse' || e.buttons || this.play) return;
+      this.aim = e;
+    });
+    el.addEventListener('pointerleave', () => {
+      this.aim = null;
+      this.events.onHover?.(null);
+    });
+    // At most one look-up per picture, and none on models where each one would cause a stutter.
+    this.point = () => {
+      const e = this.aim;
+      this.aim = null;
+      if (!e || this.triangles > EDGE_LIMIT) return;
       const row = hit(e);
       el.style.cursor = row === null ? '' : 'pointer';
       if (row !== this.hover) this.events.onHover?.(row);
-    });
-    el.addEventListener('pointerleave', () => this.events.onHover?.(null));
+    };
+  }
+  private point = () => {};
+  private triangles = 0;
+
+  private setRough(on: boolean) {
+    this.rough = on;
+    this.edgeMat.visible = this.ghostEdge.visible = !on;
+    this.renderer.setPixelRatio(on ? Math.min(1, devicePixelRatio) : Math.min(devicePixelRatio, 2));
+    this.dirty = true;
   }
 
   setHover(row: number | null) {
@@ -526,15 +552,27 @@ export class Viewer {
       if (k === 1) this.tween = null;
       this.clip();
     } else this.controls.update(dt);
-    if (!this.dirty) return;
+    this.point();
+    if (!this.dirty) {
+      this.drew = false;
+      if (this.rough && now - this.still > 200) this.setRough(false);
+      return;
+    }
+    if (this.drew) {
+      this.pace += (dt * 1000 - this.pace) * 0.15;
+      if (!this.rough && this.pace > 32) this.setRough(true);
+    } else this.pace = 16;
+    this.drew = true;
+    this.still = now;
     this.dirty = false;
     this.renderer.render(this.scene, this.camera);
     if (this.placeBalloons()) this.dirty = true;
   };
 
   /** A picture of the current view, for the catalogue page. */
-  async picture(width = 960, height = 720): Promise<Blob> {
+  async picture(width = 640, height = 480): Promise<Blob> {
     this.finishTween();
+    if (this.rough) this.setRough(false);
     const { aspect } = this.camera;
     const back = this.camera.position.clone();
     const before = this.fitDistance(this.bounds());

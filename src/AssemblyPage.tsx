@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api.ts';
+import { Crumbs, plural } from './Browse.tsx';
+import { applyCsv, toCsv } from './csv.ts';
 import { loadModel } from './model.ts';
 import type { Group } from './parts.ts';
-import { SYSTEMS, type Assembly, type ExplodeMode, type Row } from './types.ts';
+import type { Assembly, CatalogueData, ExplodeMode, Row } from './types.ts';
 import { Viewer, type Look } from './viewer.ts';
 
 const LOOKS: [Look, string][] = [['place', 'In place'], ['through', 'See through'], ['alone', 'On its own']];
@@ -10,7 +12,9 @@ const MODES: [ExplodeMode, string][] = [
   ['radial', 'All directions'], ['x', 'Side to side'], ['y', 'Up and down'], ['z', 'Front to back'],
 ];
 
-export function AssemblyPage({ id, firstRow, canEdit, account }: { id: string; firstRow: number | null; canEdit: boolean; account: ReactNode }) {
+export function AssemblyPage({ id, firstRow, data: catalogue, canEdit, onChanged }: {
+  id: string; firstRow: number | null; data: CatalogueData | null; canEdit: boolean; onChanged(): Promise<void>;
+}) {
   const [data, setData] = useState<Assembly | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
   const [status, setStatus] = useState('Loading the 3D model…');
@@ -35,6 +39,7 @@ export function AssemblyPage({ id, firstRow, canEdit, account }: { id: string; f
 
   useEffect(() => {
     let live = true;
+    const ctl = new AbortController();
     let v: Viewer;
     try {
       v = viewer.current = new Viewer(stage.current!, {
@@ -55,7 +60,7 @@ export function AssemblyPage({ id, firstRow, canEdit, account }: { id: string; f
         setData(a);
         setMode(a.explode);
         setBalloons(a.rows.length <= 80);
-        const model = await loadModel(await api.model(id));
+        const model = await loadModel(await api.model(id, (k) => live && setStatus(`Loading the 3D model, ${Math.round(k * 100)}%`), ctl.signal));
         if (!live) return;
         v.setModel(model, a.rows, a.up);
         setGroups(model.groups);
@@ -66,7 +71,7 @@ export function AssemblyPage({ id, firstRow, canEdit, account }: { id: string; f
         setError((e as Error).message);
       }
     })();
-    return () => { live = false; v.dispose(); };
+    return () => { live = false; ctl.abort(); v.dispose(); };
   }, [id]);
 
   const scope = useMemo(() => groups.find((g) => String(g.key) === scopeKey)?.nodes ?? null, [groups, scopeKey]);
@@ -76,6 +81,11 @@ export function AssemblyPage({ id, firstRow, canEdit, account }: { id: string; f
   useEffect(() => viewer.current?.setHover(hover), [hover]);
 
   const shown = draft ?? data;
+  const tractor = catalogue?.models.find((m) => m.id === data?.modelId);
+  const aggregate = tractor?.aggregates.find((g) => g.id === data?.aggregateId);
+  const trail: [string, string][] = [['All tractors', '#/']];
+  if (tractor) trail.push([tractor.name, `#/m/${tractor.id}`]);
+  if (tractor && aggregate) trail.push([aggregate.name, `#/m/${tractor.id}/${aggregate.id}`]);
   const numbered = useMemo(() => (shown?.rows ?? []).map((r, i) => ({
     r, n: i + 1, qty: scope ? r.nodes.filter((x) => scope.has(x)).length : r.nodes.length,
   })), [shown, scope]);
@@ -112,14 +122,13 @@ export function AssemblyPage({ id, firstRow, canEdit, account }: { id: string; f
   return (
     <div className="page">
       <header className="top">
-        <a className="back" href="#/">All assemblies</a>
         <div>
+          <Crumbs trail={trail} />
           <h1>{shown?.title}</h1>
-          <p className="muted">{[shown?.machine, shown?.system].filter(Boolean).join(', ')}</p>
         </div>
         <div className="spacer" />
-        {account}
-        {canEdit && data && !draft && <button onClick={() => setDraft(structuredClone(data))}>Edit</button>}
+        {tractor && canEdit && <a className="side" href={`#/admin/${tractor.id}`}>Admin</a>}
+        {canEdit && data && !draft && <button onClick={() => setDraft(structuredClone(data))}>Edit parts</button>}
       </header>
 
       <main className="viewer">
@@ -174,8 +183,9 @@ export function AssemblyPage({ id, firstRow, canEdit, account }: { id: string; f
 
       <aside className="parts">
         {draft ? (
-          <Editor draft={draft} setDraft={setDraft as (a: Assembly) => void} mode={mode}
-            onCancel={() => setDraft(null)} onSaved={(a) => { setData(a); setDraft(null); }} />
+          <Editor draft={draft} setDraft={setDraft as (a: Assembly) => void} mode={mode} catalogue={catalogue}
+            onCancel={() => setDraft(null)} onSaved={(a) => { setData(a); setDraft(null); onChanged(); }}
+            onDeleted={async () => { await onChanged(); location.hash = tractor ? `#/admin/${tractor.id}` : '#/admin'; }} />
         ) : (
           <>
             <div className="parts-head">
@@ -221,8 +231,9 @@ function Check({ label, on, set }: { label: string; on: boolean; set(v: boolean)
   return <label className="check"><input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />{label}</label>;
 }
 
-function Editor({ draft, setDraft, mode, onCancel, onSaved }: {
-  draft: Assembly; setDraft(a: Assembly): void; mode: ExplodeMode; onCancel(): void; onSaved(a: Assembly): void;
+function Editor({ draft, setDraft, mode, catalogue, onCancel, onSaved, onDeleted }: {
+  draft: Assembly; setDraft(a: Assembly): void; mode: ExplodeMode; catalogue: CatalogueData | null;
+  onCancel(): void; onSaved(a: Assembly): void; onDeleted(): Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -231,6 +242,28 @@ function Editor({ draft, setDraft, mode, onCancel, onSaved }: {
     setError('');
     try { await job(); } catch (e) { setError((e as Error).message); setBusy(false); }
   };
+  const [note, setNote] = useState('');
+  const download = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([toCsv(draft.rows)], { type: 'text/csv' }));
+    a.download = `${draft.title.replace(/[^\p{L}\p{N} _-]/gu, '')}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+  const fill = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    setError('');
+    setNote('');
+    try {
+      const { rows, changed } = applyCsv(draft.rows, await file.text());
+      setDraft({ ...draft, rows });
+      setNote(changed ? `${plural(changed, 'part')} filled in from the file. Check the list, then save.` : 'The file matches the list, so nothing changed.');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
   const row = (i: number, change: Partial<Row>) =>
     setDraft({ ...draft, rows: draft.rows.map((r, n) => (n === i ? { ...r, ...change } : r)) });
 
@@ -238,12 +271,25 @@ function Editor({ draft, setDraft, mode, onCancel, onSaved }: {
     <form className="editor" onSubmit={(e) => { e.preventDefault(); run(async () => onSaved(await api.save({ ...draft, explode: mode }))); }}>
       <div className="parts-head">
         <label className="field">Assembly name<input required maxLength={200} value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} /></label>
-        <label className="field">Tractor model<input maxLength={200} value={draft.machine} onChange={(e) => setDraft({ ...draft, machine: e.target.value })} /></label>
-        <label className="field">System
-          <select value={draft.system} onChange={(e) => setDraft({ ...draft, system: e.target.value })}>
-            <option value="">Not set</option>{SYSTEMS.map((s) => <option key={s}>{s}</option>)}
+        <label className="field">Tractor and aggregate
+          <select value={`${draft.modelId}/${draft.aggregateId}`} onChange={(e) => {
+            const [modelId, aggregateId] = e.target.value.split('/');
+            setDraft({ ...draft, modelId, aggregateId });
+          }}>
+            {catalogue?.models.map((m) => (
+              <optgroup key={m.id} label={m.name}>
+                {m.aggregates.map((g) => <option key={g.id} value={`${m.id}/${g.id}`}>{m.name}, {g.name}</option>)}
+              </optgroup>
+            ))}
           </select>
         </label>
+        <div className="sheetfile">
+          <button type="button" onClick={download}>Download list (CSV)</button>
+          <label className="filebutton">Fill from CSV
+            <input type="file" accept=".csv,text/csv" onChange={(e) => fill(e.target)} />
+          </label>
+        </div>
+        {note && <p role="status">{note}</p>}
       </div>
       <ol className="rows">
         {draft.rows.map((r, i) => (
@@ -263,7 +309,7 @@ function Editor({ draft, setDraft, mode, onCancel, onSaved }: {
         <div className="actions">
           <button type="button" className="danger" disabled={busy} onClick={() =>
             confirm(`Delete “${draft.title}” and its 3D model from the catalogue? This cannot be undone.`)
-            && run(async () => { await api.remove(draft.id); location.hash = '#/'; })}>Delete</button>
+            && run(async () => { await api.remove(draft.id); await onDeleted(); })}>Delete</button>
           <div className="spacer" />
           <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>
           <button className="primary" disabled={busy}>Save</button>

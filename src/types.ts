@@ -14,8 +14,8 @@ export interface Row {
 export interface Assembly {
   id: string;
   title: string;
-  machine: string;
-  system: string;
+  modelId: string;
+  aggregateId: string;
   /** Which axis of the file points to the sky. */
   up: Axis;
   explode: ExplodeMode;
@@ -23,17 +23,32 @@ export interface Assembly {
   updatedAt?: string;
 }
 
+/** A main group of a tractor, such as the engine or the front axle. */
+export interface Aggregate { id: string; name: string }
+
+export interface Tractor {
+  id: string;
+  name: string;
+  note: string;
+  /** Changes with every new photo; empty when there is none. */
+  photo: string;
+  aggregates: Aggregate[];
+}
+
 export interface Summary {
   id: string;
   title: string;
-  machine: string;
-  system: string;
-  updatedAt: string;
+  modelId: string;
+  aggregateId: string;
+  parts: number;
   pieces: number;
-  parts: { id: number; name: string; partNo: string }[];
 }
 
-export const SYSTEMS = [
-  'Engine', 'Fuel system', 'Cooling', 'Clutch', 'Transmission', 'Rear axle', 'Front axle',
-  'Steering', 'Brakes', 'Hydraulics', 'PTO', 'Electrical', 'Cab and body', 'Wheels', 'Other',
+export interface CatalogueData { models: Tractor[]; assemblies: Summary[] }
+
+export interface Hit { assembly: string; title: string; where: string; row?: number; name?: string; partNo?: string }
+
+export const USUAL_AGGREGATES = [
+  'Engine', 'Clutch', 'Transmission', 'Rear axle', 'Front axle', 'Steering', 'Brakes',
+  'Hydraulics', 'PTO', 'Electrical', 'Cab and body', 'Wheels',
 ];

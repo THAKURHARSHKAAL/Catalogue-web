@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three';
 import { explodeOffsets, footprint, progress, suggestMode, type Boxed } from '../src/explode.ts';
-import { buildGroups, buildRows, cleanName, measure, splitPartNo } from '../src/parts.ts';
+import { applyCsv, toCsv } from '../src/csv.ts';
+import { buildGroups, buildRows, cleanName, measure, nodeNames, splitPartNo } from '../src/parts.ts';
 
 const piece = (node: number, name: string, area = 1, volume = 1, triangles = 12) => ({ node, name, area, volume, triangles });
 const box = (row: number, x0: number, x1: number, r: number, y = 0): Boxed => ({
@@ -66,4 +67,16 @@ test('every step starts at rest and finishes', () => {
     assert.equal(progress(0, s, 9), 0);
     assert.equal(progress(1, s, 9), 1);
   }
+});
+
+test('a wrapped, unnamed shape takes its parent name', () => {
+  assert.deepEqual(nodeNames({ nodes: [{ name: 'Hub', children: [1] }, { mesh: 0 }], meshes: [{}] }), ['Hub', 'Hub']);
+});
+
+test('parts list survives a trip through a spreadsheet', () => {
+  const rows = buildRows([piece(0, 'Bolt, "M10"', 1), piece(1, 'Hub', 9)]);
+  assert.equal(applyCsv(rows, toCsv(rows)).changed, 0);
+  const r = applyCsv(rows, 'No;Part number;Name;Note\r\n2;0045;;"Two\nlines"\r\n');
+  assert.deepEqual([r.changed, r.rows[1].partNo, r.rows[1].name, r.rows[1].note], [1, '0045', 'Hub', 'Two\nlines']);
+  assert.throws(() => applyCsv(rows, 'No,Name\n7,X'), /not in this parts list/);
 });

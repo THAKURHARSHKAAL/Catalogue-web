@@ -1,67 +1,51 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Admin } from './Admin.tsx';
 import { api, type Session } from './api.ts';
-import { AssemblyPage } from './AssemblyPage.tsx';
-import { Catalogue } from './Catalogue.tsx';
-import { Modal } from './Modal.tsx';
+import { AggregatePage, Home, TractorPage } from './Browse.tsx';
+import type { CatalogueData } from './types.ts';
 
-const route = () => {
-  const m = location.hash.match(/^#\/a\/([a-z0-9-]+)(?:\/(\d+))?$/);
-  return m ? { id: m[1], row: m[2] ? Number(m[2]) : null } : null;
-};
+// The 3D code is large, so it is only fetched when an assembly is opened.
+const loadAssembly = () => import('./AssemblyPage.tsx');
+const AssemblyPage = lazy(() => loadAssembly().then((m) => ({ default: m.AssemblyPage })));
+
+const route = () => location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
 
 export function App() {
-  const [page, setPage] = useState(route);
-  const [session, setSession] = useState<Session>({ canEdit: false, hasPassword: true });
-  const [signingIn, setSigningIn] = useState(false);
+  const [path, setPath] = useState(route);
+  const [session, setSession] = useState<Session | null>(null);
+  const [data, setData] = useState<CatalogueData | null>(null);
+  const [error, setError] = useState('');
+
+  const reload = useCallback(async () => {
+    try {
+      setData(await api.catalogue());
+      setError('');
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
 
   useEffect(() => {
-    const on = () => setPage(route());
+    const on = () => { setPath(route()); scrollTo(0, 0); };
     addEventListener('hashchange', on);
     api.session().then(setSession, () => {});
+    // Fetch the 3D code quietly once the first page is up, so opening an assembly feels instant.
+    reload().then(() => setTimeout(loadAssembly, 800));
     return () => removeEventListener('hashchange', on);
-  }, []);
+  }, [reload]);
 
-  const signOut = useCallback(() => {
-    api.signOut();
-    setSession((s) => ({ ...s, canEdit: false }));
-  }, []);
-
-  const account = session.hasPassword && (session.canEdit
-    ? <button className="quiet" onClick={signOut}>Sign out</button>
-    : <button className="quiet" onClick={() => setSigningIn(true)}>Staff sign in</button>);
-
-  return (
-    <>
-      {page
-        ? <AssemblyPage key={`${page.id}/${page.row}`} id={page.id} firstRow={page.row} canEdit={session.canEdit} account={account} />
-        : <Catalogue canEdit={session.canEdit} account={account} />}
-      {signingIn && <SignIn onClose={() => setSigningIn(false)} onDone={(s) => { setSession(s); setSigningIn(false); }} />}
-    </>
+  const [page, a, b] = path;
+  if (page === 'a') return (
+    <Suspense fallback={<p className="wait">Loading…</p>}>
+      <AssemblyPage key={`${a}/${b ?? ''}`} id={a} firstRow={b ? Number(b) : null} data={data} canEdit={!!session?.canEdit} onChanged={reload} />
+    </Suspense>
   );
-}
-
-function SignIn({ onClose, onDone }: { onClose(): void; onDone(s: Session): void }) {
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  return (
-    <Modal title="Staff sign in" onClose={onClose}>
-      <form onSubmit={async (e) => {
-        e.preventDefault();
-        setBusy(true);
-        setError('');
-        try {
-          onDone(await api.signIn(String(new FormData(e.currentTarget).get('password'))));
-        } catch (err) {
-          setError((err as Error).message);
-          setBusy(false);
-        }
-      }}>
-        <label className="field">Password
-          <input name="password" type="password" autoComplete="current-password" autoFocus required />
-        </label>
-        {error && <p className="error" role="alert">{error}</p>}
-        <div className="actions"><button className="primary" disabled={busy}>Sign in</button></div>
-      </form>
-    </Modal>
+  if (error) return (
+    <main className="wait"><p className="error" role="alert">{error}</p><button onClick={reload}>Try again</button></main>
   );
+  if (!data || !session) return <p className="wait">Loading the catalogue…</p>;
+  if (page === 'admin') return <Admin data={data} tractorId={a} session={session} setSession={setSession} reload={reload} />;
+  if (page === 'm' && b) return <AggregatePage data={data} tractorId={a} aggregateId={b} />;
+  if (page === 'm') return <TractorPage data={data} tractorId={a} />;
+  return <Home data={data} canEdit={session.canEdit} />;
 }

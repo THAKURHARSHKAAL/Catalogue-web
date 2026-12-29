@@ -1,0 +1,21 @@
+# Render blueprint: https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: tractor-parts-catalogue
+    runtime: node
+    # The free plan deletes uploaded files at every restart, so a paid plan with a disk is needed.
+    plan: starter
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/session
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: ADMIN_PASSWORD
+        sync: false # Render asks for this when you create the service
+    disk:
+      name: catalogue-data
+      mountPath: /var/data
+      sizeGB: 5
