@@ -14,7 +14,7 @@ services:
       - key: DATA_DIR
         value: /var/data
       - key: ADMIN_PASSWORD
-        sync: false # Render asks for this when you create the service
+        generateValue: true # Render makes a strong one; see or change it on the Environment page
     disk:
       name: catalogue-data
       mountPath: /var/data

@@ -9,7 +9,7 @@ Customers choose a tractor, an aggregate (engine, front axle…) and an assembly
 `render.yaml` describes the whole setup.
 
 1. In Render choose **New → Blueprint**, connect this repository and pick the branch.
-2. Enter a long, hard-to-guess `ADMIN_PASSWORD` when asked, and apply.
+2. Apply. Render creates a strong `ADMIN_PASSWORD`; read or change it on the service's **Environment** page.
 3. Open the address Render gives you, go to **Admin** and add your first tractor.
 
 Uploads are kept on a 5 GB Render disk, which needs a paid plan. On Render's free plan every upload is deleted when the service restarts. The disk can be made larger later but not smaller.
