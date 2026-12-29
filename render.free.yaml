@@ -1,0 +1,15 @@
+# Free test version. Everything uploaded is deleted whenever the service restarts or falls asleep.
+# Use render.yaml for the real catalogue.
+services:
+  - type: web
+    name: tractor-parts-catalogue-test
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/session
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ADMIN_PASSWORD
+        generateValue: true # see it on the Environment page
